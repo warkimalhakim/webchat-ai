@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Bot,
   CircleAlert,
+  Download,
+  Eye,
+  ImagePlus,
   LoaderCircle,
   Menu,
   MessageSquarePlus,
@@ -67,41 +70,195 @@ function parseSseEvent(eventText) {
   }
 }
 
+function parseGeneratedImage(content) {
+  try {
+    const parsed = JSON.parse(content);
+    if (
+      parsed?.type === 'generated-image' &&
+      typeof parsed.src === 'string' &&
+      typeof parsed.prompt === 'string'
+    ) {
+      return parsed;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 function Message({ message, streaming }) {
   const isUser = message.role === 'user';
+  const generatedImage = !isUser && parseGeneratedImage(message.content);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [downloadBusy, setDownloadBusy] = useState(false);
+  const [downloadError, setDownloadError] = useState('');
+
+  useEffect(() => {
+    if (!previewOpen) return undefined;
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') setPreviewOpen(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [previewOpen]);
+
+  async function downloadImage() {
+    setDownloadBusy(true);
+    setDownloadError('');
+    let objectUrl;
+    try {
+      const response = await fetch(generatedImage.src);
+      if (!response.ok) throw new Error(`Gagal mengambil gambar (HTTP ${response.status}).`);
+      const blob = await response.blob();
+      if (!blob.type.startsWith('image/')) {
+        throw new Error('Respons bukan file gambar yang dapat diunduh.');
+      }
+
+      const extension = blob.type.split('/')[1]?.split(/[+;]/)[0] || 'png';
+      objectUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = objectUrl;
+      link.download = `gambar-ai.${extension}`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+    } catch (error) {
+      setDownloadError(error.message || 'Gambar gagal diunduh.');
+    } finally {
+      if (objectUrl) window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+      setDownloadBusy(false);
+    }
+  }
+
   return (
-    <article className={`flex gap-3 ${isUser ? 'flex-row-reverse' : ''}`}>
-      <div
-        className={`grid size-8 shrink-0 place-items-center rounded-xl ${
-          isUser
-            ? 'bg-white/10 text-slate-200'
-            : 'bg-violet-500/15 text-violet-300 ring-1 ring-inset ring-violet-400/20'
-        }`}
-        aria-hidden="true"
-      >
-        {isUser ? <span className="text-[11px] font-semibold">Kamu</span> : <Bot size={17} />}
-      </div>
-      <div
-        className={`max-w-[min(88%,48rem)] rounded-2xl px-4 py-3 text-[15px] leading-7 shadow-sm ${
-          isUser
-            ? 'rounded-br-md bg-violet-600 text-white'
-            : 'rounded-tl-md border border-white/[0.07] bg-[#12151f] text-slate-200'
-        }`}
-      >
-        {message.content ? (
-          <div className="whitespace-pre-wrap break-words">{message.content}</div>
-        ) : (
-          <span className="flex items-center gap-1.5 py-1 text-slate-400" aria-label="Menunggu respons">
-            <span className="size-1.5 animate-pulse rounded-full bg-violet-300" />
-            <span className="size-1.5 animate-pulse rounded-full bg-violet-300 [animation-delay:150ms]" />
-            <span className="size-1.5 animate-pulse rounded-full bg-violet-300 [animation-delay:300ms]" />
-          </span>
-        )}
-        {streaming && (
-          <span className="ml-1 inline-block h-4 w-1 animate-pulse rounded-full bg-violet-300 align-middle" />
-        )}
-      </div>
-    </article>
+    <>
+      <article className={`flex gap-3 ${isUser ? 'flex-row-reverse' : ''}`}>
+        <div
+          className={`grid size-8 shrink-0 place-items-center rounded-xl ${
+            isUser
+              ? 'bg-white/10 text-slate-200'
+              : 'bg-violet-500/15 text-violet-300 ring-1 ring-inset ring-violet-400/20'
+          }`}
+          aria-hidden="true"
+        >
+          {isUser ? <span className="text-[11px] font-semibold">Kamu</span> : <Bot size={17} />}
+        </div>
+        <div
+          className={`max-w-[min(88%,48rem)] rounded-2xl px-4 py-3 text-[15px] leading-7 shadow-sm ${
+            isUser
+              ? 'rounded-br-md bg-violet-600 text-white'
+              : 'rounded-tl-md border border-white/[0.07] bg-[#12151f] text-slate-200'
+          }`}
+        >
+          {generatedImage ? (
+            <div className="space-y-3">
+              <img
+                src={generatedImage.src}
+                alt={generatedImage.prompt}
+                className="h-auto max-h-[min(70vh,40rem)] max-w-full rounded-xl object-contain"
+              />
+              <p className="text-xs leading-5 text-slate-400">{generatedImage.prompt}</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPreviewOpen(true)}
+                  className="flex items-center gap-1.5 rounded-lg border border-white/10 px-3 py-1.5 text-xs text-slate-300 transition hover:border-violet-300/30 hover:bg-violet-400/10 hover:text-white"
+                >
+                  <Eye size={14} /> Tinjau
+                </button>
+                <button
+                  type="button"
+                  onClick={downloadImage}
+                  disabled={downloadBusy}
+                  className="flex items-center gap-1.5 rounded-lg border border-white/10 px-3 py-1.5 text-xs text-slate-300 transition hover:border-violet-300/30 hover:bg-violet-400/10 hover:text-white disabled:cursor-wait disabled:opacity-50"
+                >
+                  {downloadBusy ? <LoaderCircle size={14} className="animate-spin" /> : <Download size={14} />}
+                  {downloadBusy ? 'Mengunduh...' : 'Download'}
+                </button>
+              </div>
+              {downloadError && (
+                <p role="alert" className="text-xs leading-5 text-rose-300">
+                  {downloadError}{' '}
+                  <a
+                    href={generatedImage.src}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="underline underline-offset-2 hover:text-rose-200"
+                  >
+                    Buka gambar
+                  </a>
+                </p>
+              )}
+            </div>
+          ) : message.content ? (
+            <div className="whitespace-pre-wrap break-words">{message.content}</div>
+          ) : (
+            <span className="flex items-center gap-1.5 py-1 text-slate-400" aria-label="Menunggu respons">
+              <span className="size-1.5 animate-pulse rounded-full bg-violet-300" />
+              <span className="size-1.5 animate-pulse rounded-full bg-violet-300 [animation-delay:150ms]" />
+              <span className="size-1.5 animate-pulse rounded-full bg-violet-300 [animation-delay:300ms]" />
+            </span>
+          )}
+          {streaming && (
+            <span className="ml-1 inline-block h-4 w-1 animate-pulse rounded-full bg-violet-300 align-middle" />
+          )}
+        </div>
+      </article>
+      {previewOpen && generatedImage && (
+        <div
+          className="fixed inset-0 z-[60] flex flex-col items-center justify-center bg-black/90 p-4 backdrop-blur-sm sm:p-8"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setPreviewOpen(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Tinjau gambar hasil generasi"
+            className="flex max-h-full w-full max-w-6xl flex-col items-center gap-4"
+          >
+            <div className="flex w-full items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={downloadImage}
+                disabled={downloadBusy}
+                className="flex items-center gap-2 rounded-xl border border-white/15 bg-white/10 px-3 py-2 text-sm text-white transition hover:bg-white/15 disabled:opacity-50"
+              >
+                {downloadBusy ? <LoaderCircle size={16} className="animate-spin" /> : <Download size={16} />}
+                Download
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewOpen(false)}
+                aria-label="Tutup tinjauan gambar"
+                className="grid size-10 place-items-center rounded-xl border border-white/15 bg-white/10 text-white transition hover:bg-white/15"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <img
+              src={generatedImage.src}
+              alt={generatedImage.prompt}
+              className="min-h-0 max-h-[calc(100dvh-10rem)] max-w-full rounded-xl object-contain"
+            />
+            <p className="max-w-3xl text-center text-sm text-slate-300">{generatedImage.prompt}</p>
+            {downloadError && (
+              <p role="alert" className="text-center text-xs text-rose-300">
+                {downloadError}{' '}
+                <a
+                  href={generatedImage.src}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline underline-offset-2 hover:text-rose-200"
+                >
+                  Buka gambar
+                </a>
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -362,6 +519,7 @@ export default function App() {
   const [activeId, setActiveId] = useState(null);
   const [messagesByChat, setMessagesByChat] = useState({});
   const [input, setInput] = useState('');
+  const [generationMode, setGenerationMode] = useState('chat');
   const [busy, setBusy] = useState(false);
   const [loadingChats, setLoadingChats] = useState(true);
   const [loadingMessages, setLoadingMessages] = useState(false);
@@ -505,7 +663,7 @@ export default function App() {
     }
   }
 
-  async function sendMessage(rawText = input) {
+  async function sendMessage(rawText = input, mode = 'chat') {
     const text = rawText.trim();
     if (!text || busy) return;
     if (!config.endpointId || !config.model) {
@@ -548,11 +706,19 @@ export default function App() {
           endpointId: config.endpointId,
           model: config.model,
           effort: config.effort,
+          mode,
         }),
       });
       if (!response.ok) {
         const result = await response.json().catch(() => null);
         throw new Error(result?.error || `Permintaan gagal (HTTP ${response.status}).`);
+      }
+      if (mode === 'image') {
+        await response.json();
+        const saved = await requestJson(`/api/chats/${encodeURIComponent(chatId)}/messages`);
+        setMessagesByChat((current) => ({ ...current, [chatId]: saved.messages }));
+        await refreshChats();
+        return;
       }
       if (!response.body) throw new Error('Browser tidak mendukung streaming respons.');
 
@@ -647,7 +813,7 @@ export default function App() {
 
   function handleSubmit(event) {
     event.preventDefault();
-    sendMessage();
+    sendMessage(input, generationMode);
   }
 
   function handleInputChange(event) {
@@ -859,6 +1025,39 @@ export default function App() {
               onSubmit={handleSubmit}
               className="rounded-2xl border border-white/10 bg-[#12151f] p-2 shadow-xl shadow-black/10 transition focus-within:border-violet-300/35"
             >
+              <div className="flex gap-1 px-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setGenerationMode('chat')}
+                  disabled={busy}
+                  aria-pressed={generationMode === 'chat'}
+                  className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs transition ${
+                    generationMode === 'chat'
+                      ? 'bg-violet-400/15 text-violet-200'
+                      : 'text-slate-500 hover:bg-white/[0.05] hover:text-slate-300'
+                  }`}
+                >
+                  <Bot size={14} /> Chat
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGenerationMode('image')}
+                  disabled={busy}
+                  aria-pressed={generationMode === 'image'}
+                  className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs transition ${
+                    generationMode === 'image'
+                      ? 'bg-violet-400/15 text-violet-200'
+                      : 'text-slate-500 hover:bg-white/[0.05] hover:text-slate-300'
+                  }`}
+                >
+                  <ImagePlus size={14} /> Gambar
+                </button>
+              </div>
+              {generationMode === 'image' && (
+                <p className="px-3 pt-1 text-[11px] leading-5 text-slate-500">
+                  Gunakan model yang mendukung pembuatan gambar. Permintaan dikirim ke endpoint images.
+                </p>
+              )}
               <textarea
                 ref={inputRef}
                 value={input}
@@ -872,7 +1071,13 @@ export default function App() {
                 rows={1}
                 maxLength={100_000}
                 disabled={busy || !config.endpointId || !config.model}
-                placeholder={config.endpointId && config.model ? 'Kirim pesan...' : 'Tambahkan endpoint untuk mulai'}
+                placeholder={
+                  !config.endpointId || !config.model
+                    ? 'Tambahkan endpoint untuk mulai'
+                    : generationMode === 'image'
+                      ? 'Jelaskan gambar yang ingin dibuat...'
+                      : 'Kirim pesan...'
+                }
                 aria-label="Tulis pesan"
                 className="block max-h-40 min-h-11 w-full resize-none bg-transparent px-3 py-3 text-sm leading-6 text-slate-100 outline-none placeholder:text-slate-600 disabled:opacity-60"
               />
@@ -883,10 +1088,10 @@ export default function App() {
                 <button
                   type="submit"
                   disabled={busy || !input.trim() || !config.endpointId || !config.model}
-                  aria-label={busy ? 'Mengirim pesan' : 'Kirim pesan'}
+                  aria-label={busy ? 'Mengirim pesan' : generationMode === 'image' ? 'Buat gambar' : 'Kirim pesan'}
                   className="grid size-9 place-items-center rounded-xl bg-violet-500 text-white shadow-md shadow-violet-950/40 transition hover:bg-violet-400 disabled:cursor-not-allowed disabled:bg-white/[0.07] disabled:text-slate-600 disabled:shadow-none"
                 >
-                  {busy ? <LoaderCircle size={17} className="animate-spin" /> : <Send size={16} />}
+                  {busy ? <LoaderCircle size={17} className="animate-spin" /> : generationMode === 'image' ? <ImagePlus size={16} /> : <Send size={16} />}
                 </button>
               </div>
             </form>

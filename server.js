@@ -408,8 +408,117 @@ function getChatIdFromPath(pathname, suffix) {
   }
 }
 
+function getGeneratedImage(content) {
+  try {
+    const parsed = JSON.parse(content);
+    if (parsed?.type === 'generated-image' && typeof parsed.prompt === 'string') {
+      return parsed;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function getChatMessages(chatId) {
+  return statements.conversation.all(chatId).map(({ role, content }) => {
+    const image = getGeneratedImage(content);
+    return {
+      role,
+      content: image ? `[Gambar sebelumnya dibuat dengan prompt: ${image.prompt}]` : content,
+    };
+  });
+}
+
+async function handleImageGeneration(body, res) {
+  const chatId = typeof body.chatId === 'string' ? body.chatId : '';
+  const message = typeof body.message === 'string' ? body.message.trim() : '';
+  const endpointId = typeof body.endpointId === 'string' ? body.endpointId : '';
+  const model = typeof body.model === 'string' ? body.model.trim() : '';
+
+  if (!chatId || chatId.length > 128) {
+    return sendJson(res, 400, { error: 'Percakapan tidak valid.' });
+  }
+  if (!message) return sendJson(res, 400, { error: 'Prompt gambar tidak boleh kosong.' });
+  if (message.length > 100_000) {
+    return sendJson(res, 413, { error: 'Prompt gambar terlalu panjang.' });
+  }
+  if (!endpointId || endpointId.length > 128) {
+    return sendJson(res, 400, { error: 'Pilih endpoint sebelum membuat gambar.' });
+  }
+  if (!model || model.length > 256) {
+    return sendJson(res, 400, { error: 'Model tidak valid.' });
+  }
+  const endpoint = statements.endpoint.get(endpointId);
+  if (!endpoint) {
+    return sendJson(res, 400, { error: 'Endpoint yang dipilih tidak ditemukan. Periksa Pengaturan.' });
+  }
+  if (!JSON.parse(endpoint.models).includes(model)) {
+    return sendJson(res, 400, { error: 'Model tidak terdaftar pada endpoint yang dipilih.' });
+  }
+  const chat = statements.chat.get(chatId);
+  if (!chat) return sendJson(res, 404, { error: 'Percakapan tidak ditemukan.' });
+
+  let upstream;
+  try {
+    upstream = await fetch(`${endpoint.baseUrl}/images/generations`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${endpoint.apiKey}`,
+      },
+      body: JSON.stringify({ model, prompt: message, n: 1 }),
+    });
+  } catch (error) {
+    return sendJson(res, 502, { error: `Gagal terhubung ke endpoint: ${error.message}` });
+  }
+
+  if (!upstream.ok) {
+    const text = await upstream.text();
+    return sendJson(res, upstream.status, { error: `Endpoint error: ${text.slice(0, 1000)}` });
+  }
+
+  let result;
+  try {
+    result = await upstream.json();
+  } catch {
+    return sendJson(res, 502, { error: 'Endpoint gambar mengirim respons JSON yang tidak valid.' });
+  }
+  const image = result?.data?.[0];
+  let src = '';
+  if (typeof image?.url === 'string' && /^https?:\/\//i.test(image.url)) {
+    src = image.url;
+  } else if (typeof image?.b64_json === 'string' && /^[A-Za-z0-9+/]+={0,2}$/.test(image.b64_json)) {
+    const mimeType = typeof image.mime_type === 'string' && /^image\/[a-z0-9.+-]+$/i.test(image.mime_type)
+      ? image.mime_type
+      : 'image/png';
+    src = `data:${mimeType};base64,${image.b64_json}`;
+  }
+  if (!src) {
+    return sendJson(res, 502, { error: 'Endpoint tidak mengembalikan gambar dengan format URL atau b64_json.' });
+  }
+
+  const now = new Date().toISOString();
+  const hasMessages = statements.firstMessageCount.get(chatId).count > 0;
+  statements.insertMessage.run(randomUUID(), chatId, 'user', message, now);
+  statements.insertMessage.run(
+    randomUUID(),
+    chatId,
+    'assistant',
+    JSON.stringify({ type: 'generated-image', src, prompt: message }),
+    new Date().toISOString(),
+  );
+  statements.updateChat.run(
+    !hasMessages && chat.title === 'Chat baru' ? titleFromMessage(message) : chat.title,
+    new Date().toISOString(),
+    chatId,
+  );
+  return sendJson(res, 200, { ok: true });
+}
+
 async function handleChat(req, res) {
   const body = await readJson(req, 128 * 1024);
+  if (body.mode === 'image') return handleImageGeneration(body, res);
   const chatId = typeof body.chatId === 'string' ? body.chatId : '';
   const message = typeof body.message === 'string' ? body.message.trim() : '';
   const endpointId = typeof body.endpointId === 'string' ? body.endpointId : '';
@@ -452,7 +561,7 @@ async function handleChat(req, res) {
 
   const payload = {
     model,
-    messages: statements.conversation.all(chatId),
+    messages: getChatMessages(chatId),
     stream: true,
     temperature: 0.7,
   };
