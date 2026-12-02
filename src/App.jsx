@@ -667,12 +667,13 @@ export default function App() {
         />
       )}
       <aside
-        className={`fixed inset-y-0 left-0 z-30 flex w-[min(19rem,88vw)] shrink-0 flex-col border-r border-white/[0.07] bg-[#0d0f17] transition-[width,transform] duration-200 md:static md:w-72 ${
+        style={{ '--desktop-sidebar-width': desktopSidebarOpen ? '18rem' : '0px' }}
+        className={`chat-sidebar fixed inset-y-0 left-0 z-30 flex w-[min(19rem,88vw)] shrink-0 flex-col border-r border-white/[0.07] bg-[#0d0f17] transition-[width,transform] duration-200 md:static ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
         } ${
           desktopSidebarOpen
-            ? 'md:translate-x-0 md:w-72'
-            : 'md:-translate-x-full md:w-0 md:overflow-hidden md:border-r-0'
+            ? 'md:translate-x-0'
+            : 'md:-translate-x-full md:overflow-hidden md:border-r-0'
         }`}
       >
         <div className="flex h-[4.5rem] items-center gap-3 border-b border-white/[0.07] px-5">
@@ -771,11 +772,14 @@ export default function App() {
           <button
             type="button"
             onClick={() => {
-              setSidebarOpen((open) => !open);
-              setDesktopSidebarOpen((open) => !open);
+              if (window.matchMedia('(min-width: 768px)').matches) {
+                setDesktopSidebarOpen((open) => !open);
+              } else {
+                setSidebarOpen((open) => !open);
+              }
             }}
             className="rounded-xl p-2 text-slate-400 transition hover:bg-white/[0.05] hover:text-white"
-            aria-label="Tampilkan menu"
+            aria-label="Tampilkan atau sembunyikan menu"
           >
             <Menu size={19} />
           </button>
