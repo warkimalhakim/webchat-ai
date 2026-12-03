@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Bot,
+  ChevronDown,
   CircleAlert,
   Download,
   Eye,
@@ -21,7 +22,7 @@ const EFFORTS = ['low', 'medium', 'high', 'max'];
 const DEFAULT_CONFIG = { endpointId: '', model: '', effort: 'medium' };
 const CONFIG_KEY = 'webchat.config';
 const LEGACY_CHATS_KEY = 'webchat.chats';
-const LEGACY_IMPORT_KEY = 'webchat.sqlite-imported';
+const LEGACY_IMPORT_KEY = 'webchat.legacy-imported';
 const STARTER_PROMPTS = [
   'Bantu saya menyusun ide baru',
   'Jelaskan topik yang sedang saya pelajari',
@@ -262,13 +263,53 @@ function Message({ message, streaming }) {
   );
 }
 
-function EndpointManagerDialog({ endpoints, onClose, onEndpointsChange }) {
+function EndpointManagerDialog({ endpoints, instructions, onClose, onEndpointsChange, onInstructionsChange }) {
   const [view, setView] = useState('list');
   const [editingId, setEditingId] = useState('');
   const [endpointForm, setEndpointForm] = useState({ name: '', baseUrl: '', apiKey: '' });
   const [modelText, setModelText] = useState('');
   const [endpointBusy, setEndpointBusy] = useState(false);
   const [endpointError, setEndpointError] = useState('');
+  const [instructionForm, setInstructionForm] = useState({
+    chatInstruction: instructions.chatInstruction || '',
+    imageInstruction: instructions.imageInstruction || '',
+  });
+  const [instructionsBusy, setInstructionsBusy] = useState(false);
+  const [instructionsError, setInstructionsError] = useState('');
+  const [instructionsSaved, setInstructionsSaved] = useState(false);
+  const [instructionsOpen, setInstructionsOpen] = useState(false);
+
+  useEffect(() => {
+    setInstructionForm({
+      chatInstruction: instructions.chatInstruction || '',
+      imageInstruction: instructions.imageInstruction || '',
+    });
+  }, [instructions]);
+
+  async function saveInstructions(event) {
+    event.preventDefault();
+    setInstructionsBusy(true);
+    setInstructionsError('');
+    setInstructionsSaved(false);
+    try {
+      const saved = await requestJson('/api/settings', {
+        method: 'PUT',
+        body: JSON.stringify({
+          chatInstruction: instructionForm.chatInstruction,
+          imageInstruction: instructionForm.imageInstruction,
+        }),
+      });
+      onInstructionsChange({
+        chatInstruction: saved.chatInstruction || '',
+        imageInstruction: saved.imageInstruction || '',
+      });
+      setInstructionsSaved(true);
+    } catch (error) {
+      setInstructionsError(error.message);
+    } finally {
+      setInstructionsBusy(false);
+    }
+  }
 
   function startCreate() {
     setEditingId('');
@@ -353,9 +394,9 @@ function EndpointManagerDialog({ endpoints, onClose, onEndpointsChange }) {
       >
         <div className="flex items-center justify-between border-b border-white/[0.07] px-6 py-5">
           <div>
-            <p className="text-xs font-medium uppercase tracking-[0.18em] text-violet-300">Koneksi AI</p>
+            <p className="text-xs font-medium uppercase tracking-[0.18em] text-violet-300">Koneksi AI & Instruksi</p>
             <h2 id="endpoint-manager-title" className="mt-1 text-lg font-semibold text-white">
-              {view === 'form' ? (editingId ? 'Edit endpoint' : 'Tambah endpoint') : 'Kelola endpoint'}
+              {view === 'form' ? (editingId ? 'Edit endpoint' : 'Tambah endpoint') : 'Pengaturan'}
             </h2>
           </div>
           <button
@@ -369,6 +410,73 @@ function EndpointManagerDialog({ endpoints, onClose, onEndpointsChange }) {
         </div>
         {view === 'list' ? (
           <div className="space-y-4 px-6 py-6">
+            <section className="rounded-2xl border border-white/[0.07] bg-white/[0.02] p-4">
+              <h3>
+                <button
+                  type="button"
+                  onClick={() => setInstructionsOpen((open) => !open)}
+                  aria-expanded={instructionsOpen}
+                  aria-controls="instructions-panel"
+                  className="flex w-full items-center gap-2 text-left"
+                >
+                  <ChevronDown
+                    size={16}
+                    className={`shrink-0 text-slate-400 transition-transform ${instructionsOpen ? 'rotate-180' : ''}`}
+                  />
+                  <span className="text-sm font-semibold text-slate-200">Instruksi</span>
+                  {!instructionsOpen && (instructions.chatInstruction || instructions.imageInstruction) && (
+                    <span className="rounded-full bg-violet-400/15 px-2 py-0.5 text-[10px] font-medium text-violet-200">
+                      aktif
+                    </span>
+                  )}
+                  <span className="ml-auto text-xs text-slate-500">{instructionsOpen ? 'Sembunyikan' : 'Tampilkan'}</span>
+                </button>
+              </h3>
+              {instructionsOpen && (
+                <div id="instructions-panel">
+                  <p className="mt-2 text-xs leading-5 text-slate-500">
+                    Pengingat instruksi dasar (peran, gaya jawaban, aturan) yang dikirim pada setiap permintaan — mirip CLAUDE.md pada Claude Code.
+                  </p>
+                  <form onSubmit={saveInstructions} className="mt-3 space-y-3">
+                    <label className="block">
+                      <span className="mb-1.5 block text-xs font-medium text-slate-400">Instruksi chat</span>
+                      <textarea
+                        rows={3}
+                        maxLength={20000}
+                        value={instructionForm.chatInstruction}
+                        onChange={(event) => setInstructionForm((current) => ({ ...current, chatInstruction: event.target.value }))}
+                        placeholder="Mis. Balas dalam Bahasa Indonesia, gaya ringkas dan santai."
+                        className="w-full resize-y rounded-xl border border-white/10 bg-[#0b0d14] px-3.5 py-3 text-sm text-white outline-none placeholder:text-slate-600 focus:border-violet-400/70"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="mb-1.5 block text-xs font-medium text-slate-400">Instruksi gambar</span>
+                      <textarea
+                        rows={3}
+                        maxLength={20000}
+                        value={instructionForm.imageInstruction}
+                        onChange={(event) => setInstructionForm((current) => ({ ...current, imageInstruction: event.target.value }))}
+                        placeholder="Mis. Gaya fotografi sinematik, pencahayaan dramatis, rasio 16:9."
+                        className="w-full resize-y rounded-xl border border-white/10 bg-[#0b0d14] px-3.5 py-3 text-sm text-white outline-none placeholder:text-slate-600 focus:border-violet-400/70"
+                      />
+                    </label>
+                    {instructionsError && <p role="alert" className="text-sm text-rose-300">{instructionsError}</p>}
+                    <div className="flex items-center justify-end gap-3">
+                      {instructionsSaved && !instructionsBusy && (
+                        <span className="text-xs text-emerald-300">Instruksi tersimpan.</span>
+                      )}
+                      <button
+                        type="submit"
+                        disabled={instructionsBusy}
+                        className="rounded-xl border border-violet-400/20 bg-violet-500/10 px-3.5 py-2 text-sm font-semibold text-violet-200 transition hover:border-violet-300/40 hover:bg-violet-500/15 disabled:opacity-50"
+                      >
+                        {instructionsBusy ? 'Menyimpan...' : 'Simpan instruksi'}
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              )}
+            </section>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="text-sm text-slate-400">
                 {endpoints.length ? `${endpoints.length} endpoint tersimpan` : 'Belum ada endpoint. Tambahkan endpoint untuk mulai chat.'}
@@ -440,7 +548,7 @@ function EndpointManagerDialog({ endpoints, onClose, onEndpointsChange }) {
         ) : (
           <form onSubmit={saveEndpoint} className="space-y-4 px-6 py-6">
             <p className="text-sm text-slate-400">
-              Masukkan URL API dan ID model. API key disimpan di SQLite lokal dan tidak dikirim kembali ke browser.
+              Masukkan URL API dan ID model. API key disimpan di server (PostgreSQL) dan tidak dikirim kembali ke browser.
             </p>
             <label className="block">
               <span className="mb-1.5 block text-xs font-medium text-slate-400">Nama endpoint</span>
@@ -526,6 +634,7 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [instructions, setInstructions] = useState({ chatInstruction: '', imageInstruction: '' });
   const [notice, setNotice] = useState('');
   const [configured, setConfigured] = useState(false);
   const messagesEndRef = useRef(null);
@@ -554,9 +663,10 @@ export default function App() {
           }
         }
 
-        const [chatResult, endpointResult] = await Promise.all([
+        const [chatResult, endpointResult, settingsResult] = await Promise.all([
           requestJson('/api/chats'),
           requestJson('/api/endpoints'),
+          requestJson('/api/settings'),
         ]);
         if (cancelled) return;
         const nextEndpoints = endpointResult.endpoints;
@@ -573,6 +683,10 @@ export default function App() {
         setEndpoints(nextEndpoints);
         setConfig(nextConfig);
         localStorage.setItem(CONFIG_KEY, JSON.stringify(nextConfig));
+        setInstructions({
+          chatInstruction: settingsResult.chatInstruction || '',
+          imageInstruction: settingsResult.imageInstruction || '',
+        });
         setChats(chatResult.chats);
         setActiveId(chatResult.chats[0]?.id || null);
         setConfigured(nextEndpoints.length > 0);
@@ -928,7 +1042,7 @@ export default function App() {
             className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm text-slate-400 transition hover:bg-white/[0.05] hover:text-white"
           >
             <Settings2 size={17} />
-            Kelola endpoint
+            Pengaturan
           </button>
         </div>
       </aside>
@@ -1148,8 +1262,8 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setSettingsOpen(true)}
-                aria-label="Kelola endpoint"
-                title="Kelola endpoint"
+                aria-label="Buka pengaturan"
+                title="Buka pengaturan"
                 className="ml-auto grid size-8 shrink-0 place-items-center rounded-lg text-slate-400 transition hover:bg-white/[0.07] hover:text-white"
               >
                 <Settings2 size={15} />
@@ -1165,8 +1279,10 @@ export default function App() {
       {settingsOpen && (
         <EndpointManagerDialog
           endpoints={endpoints}
+          instructions={instructions}
           onClose={() => setSettingsOpen(false)}
           onEndpointsChange={handleEndpointsChange}
+          onInstructionsChange={setInstructions}
         />
       )}
     </div>

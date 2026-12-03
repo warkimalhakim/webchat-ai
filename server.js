@@ -104,6 +104,10 @@ const SCHEMA_SQL = `
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
   CREATE INDEX IF NOT EXISTS messages_by_chat ON messages(chat_id, created_at);
   CREATE INDEX IF NOT EXISTS chats_by_updated_at ON chats(updated_at);
   CREATE INDEX IF NOT EXISTS endpoints_by_created_at ON endpoints(created_at);
@@ -172,6 +176,12 @@ const statements = {
     VALUES ($1, $2, $3, $4, $5)
     ON CONFLICT (legacy_id) DO NOTHING
   `,
+  getSettings: 'SELECT key, value FROM settings',
+  upsertSetting: `
+    INSERT INTO settings (key, value)
+    VALUES ($1, $2)
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+  `,
 };
 
 async function query(sql, params = []) {
@@ -184,6 +194,11 @@ async function query(sql, params = []) {
 async function queryOne(sql, params = []) {
   const rows = await query(sql, params);
   return rows[0];
+}
+
+async function getSetting(key) {
+  const row = await queryOne('SELECT value FROM settings WHERE key = $1', [key]);
+  return row?.value || '';
 }
 
 async function withTransaction(work) {
@@ -464,6 +479,49 @@ async function handleUpdateEndpoint(req, res, endpointId) {
   }));
 }
 
+const SETTING_FIELDS = {
+  chatInstruction: 'chat_instruction',
+  imageInstruction: 'image_instruction',
+};
+const INSTRUCTION_MAX_LENGTH = 20_000;
+
+async function readSettings() {
+  const settings = { chatInstruction: '', imageInstruction: '' };
+  for (const row of await query(statements.getSettings)) {
+    if (row.key === 'chat_instruction') settings.chatInstruction = row.value;
+    else if (row.key === 'image_instruction') settings.imageInstruction = row.value;
+  }
+  return settings;
+}
+
+async function handleGetSettings(req, res) {
+  return sendJson(res, 200, await readSettings());
+}
+
+async function handleUpdateSettings(req, res) {
+  const body = await readJson(req, 128 * 1024);
+  const updates = [];
+  for (const [field, key] of Object.entries(SETTING_FIELDS)) {
+    if (body[field] === undefined) continue;
+    if (typeof body[field] !== 'string' || body[field].length > INSTRUCTION_MAX_LENGTH) {
+      throw Object.assign(
+        new Error(`Instruksi harus berupa teks maksimal ${INSTRUCTION_MAX_LENGTH} karakter.`),
+        { statusCode: 400 },
+      );
+    }
+    updates.push([key, body[field].trim()]);
+  }
+  if (!updates.length) {
+    throw Object.assign(new Error('Tidak ada instruksi yang dikirim.'), { statusCode: 400 });
+  }
+  await withTransaction(async (client) => {
+    for (const [key, value] of updates) {
+      await client.query(statements.upsertSetting, [key, value]);
+    }
+  });
+  return sendJson(res, 200, await readSettings());
+}
+
 function getChatIdFromPath(pathname, suffix) {
   const match = suffix
     ? pathname.match(new RegExp(`^/api/chats/([^/]+)/${suffix}$`))
@@ -528,6 +586,9 @@ async function handleImageGeneration(body, res) {
   const chat = await queryOne(statements.chat, [chatId]);
   if (!chat) return sendJson(res, 404, { error: 'Percakapan tidak ditemukan.' });
 
+  const imageInstruction = await getSetting('image_instruction');
+  const upstreamPrompt = imageInstruction ? `${imageInstruction}\n\n${message}` : message;
+
   let upstream;
   try {
     upstream = await fetch(`${endpoint.baseUrl}/images/generations`, {
@@ -536,7 +597,7 @@ async function handleImageGeneration(body, res) {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${endpoint.apiKey}`,
       },
-      body: JSON.stringify({ model, prompt: message, n: 1 }),
+      body: JSON.stringify({ model, prompt: upstreamPrompt, n: 1 }),
     });
   } catch (error) {
     return sendJson(res, 502, { error: `Gagal terhubung ke endpoint: ${error.message}` });
@@ -639,6 +700,11 @@ async function handleChat(req, res) {
   } else {
     payload.reasoning_effort = 'high';
     payload.max_tokens = 8192;
+  }
+
+  const chatInstruction = await getSetting('chat_instruction');
+  if (chatInstruction) {
+    payload.messages = [{ role: 'system', content: chatInstruction }, ...payload.messages];
   }
 
   let upstream;
@@ -797,6 +863,12 @@ const server = http.createServer(async (req, res) => {
         database: 'postgresql',
         databaseName: DATABASE_NAME,
       });
+    }
+    if (req.method === 'GET' && url.pathname === '/api/settings') {
+      return await handleGetSettings(req, res);
+    }
+    if (req.method === 'PUT' && url.pathname === '/api/settings') {
+      return await handleUpdateSettings(req, res);
     }
     if (req.method === 'GET' && url.pathname === '/api/endpoints') {
       return sendJson(res, 200, { endpoints: (await query(statements.endpoints)).map(publicEndpoint) });

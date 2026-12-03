@@ -32,6 +32,8 @@ npm run db:setup
 
 There is no default API endpoint or model. Start the app, open **Pengaturan**, and add a name, OpenAI-compatible base URL, API key, and one or more model IDs. The API key is stored server-side in PostgreSQL. It is not returned by the API or stored in browser storage.
 
+**Pengaturan** also holds custom instructions for chat and image generation (like a system prompt or CLAUDE.md). They act as base-instruction reminders sent with every request — for chat as a `system` message, for images as a prompt prefix — and are stored server-side in PostgreSQL.
+
 ## Development
 
 ```powershell

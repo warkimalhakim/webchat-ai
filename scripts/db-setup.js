@@ -34,6 +34,10 @@ const SCHEMA_SQL = `
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
   CREATE INDEX IF NOT EXISTS messages_by_chat ON messages(chat_id, created_at);
   CREATE INDEX IF NOT EXISTS chats_by_updated_at ON chats(updated_at);
   CREATE INDEX IF NOT EXISTS endpoints_by_created_at ON endpoints(created_at);
@@ -92,7 +96,7 @@ async function main() {
     await pool.query(SCHEMA_SQL);
     const tables = await pool.query(
       `SELECT table_name FROM information_schema.tables
-       WHERE table_schema = 'public' AND table_name IN ('chats', 'messages', 'endpoints')
+       WHERE table_schema = 'public' AND table_name IN ('chats', 'messages', 'endpoints', 'settings')
        ORDER BY table_name`,
     );
     console.log(`Schema siap: ${tables.rows.map((row) => row.table_name).join(', ')}.`);
