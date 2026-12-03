@@ -2,7 +2,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { DatabaseSync } = require('node:sqlite');
+const { Pool } = require('pg');
 
 function loadEnvFile(filePath) {
   let contents;
@@ -51,15 +51,36 @@ loadEnvFile(path.join(__dirname, '.env'));
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '127.0.0.1';
 const DIST_DIR = path.join(__dirname, 'dist');
-const DATA_DIR = path.join(__dirname, 'data');
-const DATABASE_PATH = path.join(DATA_DIR, 'chat.sqlite');
+const DEFAULT_DATABASE_URL = 'postgresql://postgres:postgres@127.0.0.1:5432/webchat';
 
-fs.mkdirSync(DATA_DIR, { recursive: true });
+function parseDatabaseUrl(value) {
+  const raw = typeof value === 'string' && value.trim() ? value.trim() : DEFAULT_DATABASE_URL;
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error('DATABASE_URL tidak valid. Gunakan format postgresql://user:password@host:port/database');
+  }
+  if (!['postgres:', 'postgresql:'].includes(parsed.protocol)) {
+    throw new Error('DATABASE_URL harus menggunakan protokol postgresql:// atau postgres://');
+  }
+  return raw;
+}
 
-const database = new DatabaseSync(DATABASE_PATH);
-database.exec(`
-  PRAGMA foreign_keys = ON;
-  PRAGMA journal_mode = WAL;
+const DATABASE_URL = parseDatabaseUrl(process.env.DATABASE_URL);
+const DATABASE_SSL = /^(1|true|yes|on)$/i.test(String(process.env.DATABASE_SSL || '').trim());
+const DATABASE_NAME = new URL(DATABASE_URL).pathname.replace(/^\//, '') || 'postgres';
+
+const pool = new Pool({
+  connectionString: DATABASE_URL,
+  ...(DATABASE_SSL ? { ssl: { rejectUnauthorized: false } } : {}),
+});
+
+pool.on('error', (error) => {
+  console.error('Koneksi PostgreSQL gagal:', error.message);
+});
+
+const SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS chats (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL DEFAULT 'Chat baru',
@@ -83,74 +104,114 @@ database.exec(`
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );
-  CREATE INDEX IF NOT EXISTS messages_by_chat
-    ON messages(chat_id, created_at);
-`);
+  CREATE INDEX IF NOT EXISTS messages_by_chat ON messages(chat_id, created_at);
+  CREATE INDEX IF NOT EXISTS chats_by_updated_at ON chats(updated_at);
+  CREATE INDEX IF NOT EXISTS endpoints_by_created_at ON endpoints(created_at);
+`;
 
 const statements = {
-  endpoints: database.prepare(`
-    SELECT id, name, base_url AS baseUrl, models, created_at AS createdAt, updated_at AS updatedAt
+  endpoints: `
+    SELECT id, name, base_url AS "baseUrl", models, created_at AS "createdAt", updated_at AS "updatedAt"
     FROM endpoints
-    ORDER BY created_at ASC, rowid ASC
-  `),
-  endpoint: database.prepare(`
-    SELECT id, name, base_url AS baseUrl, api_key AS apiKey, models,
-      created_at AS createdAt, updated_at AS updatedAt
+    ORDER BY created_at ASC, id ASC
+  `,
+  endpoint: `
+    SELECT id, name, base_url AS "baseUrl", api_key AS "apiKey", models,
+      created_at AS "createdAt", updated_at AS "updatedAt"
     FROM endpoints
-    WHERE id = ?
-  `),
-  endpointCount: database.prepare('SELECT COUNT(*) AS count FROM endpoints'),
-  insertEndpoint: database.prepare(`
+    WHERE id = $1
+  `,
+  endpointCount: 'SELECT COUNT(*)::int AS count FROM endpoints',
+  insertEndpoint: `
     INSERT INTO endpoints (id, name, base_url, api_key, models, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `),
-  updateEndpoint: database.prepare(`
+    VALUES ($1, $2, $3, $4, $5, $6, $7)
+  `,
+  updateEndpoint: `
     UPDATE endpoints
-    SET name = ?, base_url = ?, api_key = CASE WHEN ? = '' THEN api_key ELSE ? END,
-        models = ?, updated_at = ?
-    WHERE id = ?
-  `),
-  deleteEndpoint: database.prepare('DELETE FROM endpoints WHERE id = ?'),
-  chats: database.prepare(`
-    SELECT id, title, created_at AS createdAt, updated_at AS updatedAt
+    SET name = $1, base_url = $2, api_key = CASE WHEN $3 = '' THEN api_key ELSE $3 END,
+        models = $4, updated_at = $5
+    WHERE id = $6
+  `,
+  deleteEndpoint: 'DELETE FROM endpoints WHERE id = $1',
+  chats: `
+    SELECT id, title, created_at AS "createdAt", updated_at AS "updatedAt"
     FROM chats
-    ORDER BY updated_at DESC, rowid DESC
-  `),
-  chat: database.prepare('SELECT id, title FROM chats WHERE id = ?'),
-  messages: database.prepare(`
-    SELECT id, role, content, created_at AS createdAt
+    ORDER BY updated_at DESC, id DESC
+  `,
+  chat: 'SELECT id, title FROM chats WHERE id = $1',
+  messages: `
+    SELECT id, role, content, created_at AS "createdAt"
     FROM messages
-    WHERE chat_id = ?
-    ORDER BY rowid ASC
-  `),
-  conversation: database.prepare(`
+    WHERE chat_id = $1
+    ORDER BY created_at ASC, id ASC
+  `,
+  conversation: `
     SELECT role, content
     FROM messages
-    WHERE chat_id = ?
-    ORDER BY rowid ASC
-  `),
-  insertChat: database.prepare(`
+    WHERE chat_id = $1
+    ORDER BY created_at ASC, id ASC
+  `,
+  insertChat: `
     INSERT INTO chats (id, title, created_at, updated_at)
-    VALUES (?, ?, ?, ?)
-  `),
-  insertMessage: database.prepare(`
+    VALUES ($1, $2, $3, $4)
+  `,
+  insertMessage: `
     INSERT INTO messages (id, chat_id, role, content, created_at)
-    VALUES (?, ?, ?, ?, ?)
-  `),
-  updateChat: database.prepare(`
-    UPDATE chats SET title = ?, updated_at = ? WHERE id = ?
-  `),
-  clearMessages: database.prepare("DELETE FROM messages WHERE chat_id = ?"),
-  deleteChat: database.prepare('DELETE FROM chats WHERE id = ?'),
-  firstMessageCount: database.prepare(`
-    SELECT COUNT(*) AS count FROM messages WHERE chat_id = ?
-  `),
-  insertLegacyChat: database.prepare(`
+    VALUES ($1, $2, $3, $4, $5)
+  `,
+  updateChat: `
+    UPDATE chats SET title = $1, updated_at = $2 WHERE id = $3
+  `,
+  clearMessages: 'DELETE FROM messages WHERE chat_id = $1',
+  deleteChat: 'DELETE FROM chats WHERE id = $1',
+  firstMessageCount: `
+    SELECT COUNT(*)::int AS count FROM messages WHERE chat_id = $1
+  `,
+  insertLegacyChat: `
     INSERT INTO chats (id, title, legacy_id, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?)
-    ON CONFLICT(legacy_id) DO NOTHING
-  `),
+    VALUES ($1, $2, $3, $4, $5)
+    ON CONFLICT (legacy_id) DO NOTHING
+  `,
 };
+
+async function query(sql, params = []) {
+  const result = await pool.query(sql, params);
+  const rows = result.rows;
+  Object.defineProperty(rows, 'rowCount', { value: result.rowCount, enumerable: false });
+  return rows;
+}
+
+async function queryOne(sql, params = []) {
+  const rows = await query(sql, params);
+  return rows[0];
+}
+
+async function withTransaction(work) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await work(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    try {
+      await client.query('ROLLBACK');
+    } catch (rollbackError) {
+      console.error('Rollback gagal:', rollbackError.message);
+    }
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+async function initDatabase() {
+  await withTransaction(async (client) => {
+    // Serialize concurrent schema creation attempts between multiple server instances.
+    await client.query('SELECT pg_advisory_xact_lock(724119)');
+    await client.query(SCHEMA_SQL);
+  });
+}
 
 const MIME_TYPES = {
   '.css': 'text/css; charset=utf-8',
@@ -296,7 +357,7 @@ async function handleCreateChat(req, res) {
   await readJson(req, 16 * 1024);
   const id = randomUUID();
   const now = new Date().toISOString();
-  statements.insertChat.run(id, 'Chat baru', now, now);
+  await query(statements.insertChat, [id, 'Chat baru', now, now]);
   sendJson(res, 201, { id, title: 'Chat baru', createdAt: now, updatedAt: now });
 }
 
@@ -306,9 +367,8 @@ async function handleImportChats(req, res) {
     return sendJson(res, 400, { error: 'Daftar chat tidak valid atau terlalu banyak.' });
   }
 
-  let imported = 0;
-  database.exec('BEGIN IMMEDIATE');
-  try {
+  const imported = await withTransaction(async (client) => {
+    let count = 0;
     for (const [chatIndex, legacyChat] of body.chats.entries()) {
       if (!legacyChat || typeof legacyChat.id !== 'string' || !Array.isArray(legacyChat.messages)) {
         throw Object.assign(new Error('Format riwayat lama tidak valid.'), { statusCode: 400 });
@@ -323,8 +383,14 @@ async function handleImportChats(req, res) {
       const title = typeof legacyChat.title === 'string'
         ? legacyChat.title.slice(0, 120)
         : 'Chat baru';
-      const result = statements.insertLegacyChat.run(id, title || 'Chat baru', legacyId, now, now);
-      if (Number(result.changes) === 0) continue;
+      const result = await client.query(statements.insertLegacyChat, [
+        id,
+        title || 'Chat baru',
+        legacyId,
+        now,
+        now,
+      ]);
+      if (result.rowCount === 0) continue;
 
       for (const message of legacyChat.messages) {
         if (
@@ -335,15 +401,18 @@ async function handleImportChats(req, res) {
         ) {
           throw Object.assign(new Error('Isi pesan riwayat lama tidak valid.'), { statusCode: 400 });
         }
-        statements.insertMessage.run(randomUUID(), id, message.role, message.content, now);
+        await client.query(statements.insertMessage, [
+          randomUUID(),
+          id,
+          message.role,
+          message.content,
+          now,
+        ]);
       }
-      imported += 1;
+      count += 1;
     }
-    database.exec('COMMIT');
-  } catch (error) {
-    database.exec('ROLLBACK');
-    throw error;
-  }
+    return count;
+  });
 
   sendJson(res, 200, { imported });
 }
@@ -353,7 +422,7 @@ async function handleCreateEndpoint(req, res) {
   const endpoint = validateEndpoint(body);
   const id = randomUUID();
   const now = new Date().toISOString();
-  statements.insertEndpoint.run(
+  await query(statements.insertEndpoint, [
     id,
     endpoint.name,
     endpoint.baseUrl,
@@ -361,7 +430,7 @@ async function handleCreateEndpoint(req, res) {
     JSON.stringify(endpoint.models),
     now,
     now,
-  );
+  ]);
   return sendJson(res, 201, publicEndpoint({
     id,
     name: endpoint.name,
@@ -373,22 +442,21 @@ async function handleCreateEndpoint(req, res) {
 }
 
 async function handleUpdateEndpoint(req, res, endpointId) {
-  const existing = statements.endpoint.get(endpointId);
+  const existing = await queryOne(statements.endpoint, [endpointId]);
   if (!existing) return sendJson(res, 404, { error: 'Endpoint tidak ditemukan.' });
 
   const body = await readJson(req, 128 * 1024);
   const endpoint = validateEndpoint(body, existing.apiKey);
   const now = new Date().toISOString();
-  statements.updateEndpoint.run(
+  await query(statements.updateEndpoint, [
     endpoint.name,
     endpoint.baseUrl,
-    endpoint.apiKey,
     endpoint.apiKey,
     JSON.stringify(endpoint.models),
     now,
     endpointId,
-  );
-  const updated = statements.endpoint.get(endpointId);
+  ]);
+  const updated = await queryOne(statements.endpoint, [endpointId]);
   return sendJson(res, 200, publicEndpoint({
     ...updated,
     createdAt: existing.createdAt,
@@ -420,8 +488,9 @@ function getGeneratedImage(content) {
   return null;
 }
 
-function getChatMessages(chatId) {
-  return statements.conversation.all(chatId).map(({ role, content }) => {
+async function getChatMessages(chatId) {
+  const rows = await query(statements.conversation, [chatId]);
+  return rows.map(({ role, content }) => {
     const image = getGeneratedImage(content);
     return {
       role,
@@ -449,14 +518,14 @@ async function handleImageGeneration(body, res) {
   if (!model || model.length > 256) {
     return sendJson(res, 400, { error: 'Model tidak valid.' });
   }
-  const endpoint = statements.endpoint.get(endpointId);
+  const endpoint = await queryOne(statements.endpoint, [endpointId]);
   if (!endpoint) {
     return sendJson(res, 400, { error: 'Endpoint yang dipilih tidak ditemukan. Periksa Pengaturan.' });
   }
   if (!JSON.parse(endpoint.models).includes(model)) {
     return sendJson(res, 400, { error: 'Model tidak terdaftar pada endpoint yang dipilih.' });
   }
-  const chat = statements.chat.get(chatId);
+  const chat = await queryOne(statements.chat, [chatId]);
   if (!chat) return sendJson(res, 404, { error: 'Percakapan tidak ditemukan.' });
 
   let upstream;
@@ -499,20 +568,20 @@ async function handleImageGeneration(body, res) {
   }
 
   const now = new Date().toISOString();
-  const hasMessages = statements.firstMessageCount.get(chatId).count > 0;
-  statements.insertMessage.run(randomUUID(), chatId, 'user', message, now);
-  statements.insertMessage.run(
+  const hasMessages = (await queryOne(statements.firstMessageCount, [chatId])).count > 0;
+  await query(statements.insertMessage, [randomUUID(), chatId, 'user', message, now]);
+  await query(statements.insertMessage, [
     randomUUID(),
     chatId,
     'assistant',
     JSON.stringify({ type: 'generated-image', src, prompt: message }),
     new Date().toISOString(),
-  );
-  statements.updateChat.run(
+  ]);
+  await query(statements.updateChat, [
     !hasMessages && chat.title === 'Chat baru' ? titleFromMessage(message) : chat.title,
     new Date().toISOString(),
     chatId,
-  );
+  ]);
   return sendJson(res, 200, { ok: true });
 }
 
@@ -538,30 +607,30 @@ async function handleChat(req, res) {
   if (!model || model.length > 256) {
     return sendJson(res, 400, { error: 'Model tidak valid.' });
   }
-  const endpoint = statements.endpoint.get(endpointId);
+  const endpoint = await queryOne(statements.endpoint, [endpointId]);
   if (!endpoint) {
     return sendJson(res, 400, { error: 'Endpoint yang dipilih tidak ditemukan. Periksa Pengaturan.' });
   }
   if (!JSON.parse(endpoint.models).includes(model)) {
     return sendJson(res, 400, { error: 'Model tidak terdaftar pada endpoint yang dipilih.' });
   }
-  if (!statements.chat.get(chatId)) {
+  const chat = await queryOne(statements.chat, [chatId]);
+  if (!chat) {
     return sendJson(res, 404, { error: 'Percakapan tidak ditemukan.' });
   }
 
   const now = new Date().toISOString();
-  const chat = statements.chat.get(chatId);
-  const hasMessages = statements.firstMessageCount.get(chatId).count > 0;
-  statements.insertMessage.run(randomUUID(), chatId, 'user', message, now);
-  statements.updateChat.run(
+  const hasMessages = (await queryOne(statements.firstMessageCount, [chatId])).count > 0;
+  await query(statements.insertMessage, [randomUUID(), chatId, 'user', message, now]);
+  await query(statements.updateChat, [
     !hasMessages && chat.title === 'Chat baru' ? titleFromMessage(message) : chat.title,
     now,
     chatId,
-  );
+  ]);
 
   const payload = {
     model,
-    messages: getChatMessages(chatId),
+    messages: await getChatMessages(chatId),
     stream: true,
     temperature: 0.7,
   };
@@ -651,20 +720,20 @@ async function handleChat(req, res) {
     }
     buffer += decoder.decode().replace(/\r\n/g, '\n');
     if (buffer.trim()) forwardEvent(buffer);
-    const savedChat = statements.chat.get(chatId);
+    const savedChat = await queryOne(statements.chat, [chatId]);
     if (assistantContent && !streamError && savedChat) {
-      statements.insertMessage.run(
+      await query(statements.insertMessage, [
         randomUUID(),
         chatId,
         'assistant',
         assistantContent,
         new Date().toISOString(),
-      );
-      statements.updateChat.run(
+      ]);
+      await query(statements.updateChat, [
         savedChat.title,
         new Date().toISOString(),
         chatId,
-      );
+      ]);
     }
   } catch (error) {
     if (!res.destroyed) {
@@ -721,11 +790,16 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   try {
     if (req.method === 'GET' && url.pathname === '/api/health') {
-      const endpointCount = Number(statements.endpointCount.get().count);
-      return sendJson(res, 200, { configured: endpointCount > 0, endpointCount, database: 'sqlite' });
+      const endpointCount = (await queryOne(statements.endpointCount)).count;
+      return sendJson(res, 200, {
+        configured: endpointCount > 0,
+        endpointCount,
+        database: 'postgresql',
+        databaseName: DATABASE_NAME,
+      });
     }
     if (req.method === 'GET' && url.pathname === '/api/endpoints') {
-      return sendJson(res, 200, { endpoints: statements.endpoints.all().map(publicEndpoint) });
+      return sendJson(res, 200, { endpoints: (await query(statements.endpoints)).map(publicEndpoint) });
     }
     if (req.method === 'POST' && url.pathname === '/api/endpoints') {
       return await handleCreateEndpoint(req, res);
@@ -735,14 +809,14 @@ const server = http.createServer(async (req, res) => {
       return await handleUpdateEndpoint(req, res, endpointId);
     }
     if (req.method === 'DELETE' && endpointId) {
-      const result = statements.deleteEndpoint.run(endpointId);
-      if (Number(result.changes) === 0) {
+      const deleted = await query(statements.deleteEndpoint, [endpointId]);
+      if (deleted.rowCount === 0) {
         return sendJson(res, 404, { error: 'Endpoint tidak ditemukan.' });
       }
       return sendJson(res, 200, { ok: true });
     }
     if (req.method === 'GET' && url.pathname === '/api/chats') {
-      return sendJson(res, 200, { chats: statements.chats.all().map(normalizeChat) });
+      return sendJson(res, 200, { chats: (await query(statements.chats)).map(normalizeChat) });
     }
     if (req.method === 'POST' && url.pathname === '/api/chats') {
       return await handleCreateChat(req, res);
@@ -756,10 +830,10 @@ const server = http.createServer(async (req, res) => {
 
     const messagesChatId = getChatIdFromPath(url.pathname, 'messages');
     if (req.method === 'GET' && messagesChatId) {
-      if (!statements.chat.get(messagesChatId)) {
+      if (!(await queryOne(statements.chat, [messagesChatId]))) {
         return sendJson(res, 404, { error: 'Percakapan tidak ditemukan.' });
       }
-      const messages = statements.messages.all(messagesChatId).map((message) => ({
+      const messages = (await query(statements.messages, [messagesChatId])).map((message) => ({
         id: message.id,
         role: message.role,
         content: message.content,
@@ -768,17 +842,17 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { messages });
     }
     if (req.method === 'DELETE' && messagesChatId) {
-      const chat = statements.chat.get(messagesChatId);
+      const chat = await queryOne(statements.chat, [messagesChatId]);
       if (!chat) return sendJson(res, 404, { error: 'Percakapan tidak ditemukan.' });
-      statements.clearMessages.run(messagesChatId);
-      statements.updateChat.run('Chat baru', new Date().toISOString(), messagesChatId);
+      await query(statements.clearMessages, [messagesChatId]);
+      await query(statements.updateChat, ['Chat baru', new Date().toISOString(), messagesChatId]);
       return sendJson(res, 200, { ok: true });
     }
 
     const chatId = getChatIdFromPath(url.pathname, '');
     if (req.method === 'DELETE' && chatId) {
-      const result = statements.deleteChat.run(chatId);
-      if (Number(result.changes) === 0) {
+      const deleted = await query(statements.deleteChat, [chatId]);
+      if (deleted.rowCount === 0) {
         return sendJson(res, 404, { error: 'Percakapan tidak ditemukan.' });
       }
       return sendJson(res, 200, { ok: true });
@@ -798,17 +872,32 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, HOST, () => {
-  console.log(`Server chat berjalan di http://${HOST}:${PORT}`);
-});
+async function main() {
+  await initDatabase();
+  server.listen(PORT, HOST, () => {
+    console.log(`Server chat berjalan di http://${HOST}:${PORT}`);
+    console.log(`Database: PostgreSQL (${DATABASE_NAME})`);
+  });
+}
 
+let shuttingDown = false;
 function closeDatabase() {
-  database.close();
+  if (shuttingDown) return;
+  shuttingDown = true;
+  pool.end().catch((error) => console.error('Gagal menutup pool PostgreSQL:', error.message));
 }
 
 process.on('SIGINT', () => {
   server.close(closeDatabase);
+  closeDatabase();
 });
 process.on('SIGTERM', () => {
   server.close(closeDatabase);
+  closeDatabase();
+});
+
+main().catch((error) => {
+  console.error('Startup gagal:', error.message);
+  closeDatabase();
+  process.exitCode = 1;
 });

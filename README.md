@@ -1,15 +1,36 @@
 # Web Chat
 
-A responsive chat app built with React, Vite, Tailwind CSS, and a Node.js API. Chat history and custom endpoint configurations are stored in SQLite. API keys stay on the server and are never sent to the browser.
+A responsive chat app built with React, Vite, Tailwind CSS, and a Node.js API. Chat history and custom endpoint configurations are stored in PostgreSQL. API keys stay on the server and are never sent to the browser.
 
 ## Requirements
 
 - Node.js 22.13 or newer
 - npm
+- PostgreSQL 14 or newer (local or hosted)
+
+## Database
+
+The connection is configured through `DATABASE_URL` in `.env` (copy `.env.example` as a starting point). It defaults to `postgresql://postgres:postgres@127.0.0.1:5432/webchat`. For hosted providers that require TLS, set `DATABASE_SSL=true`.
+
+There is no separate migration step to maintain: the tables (`chats`, `messages`, `endpoints`) and their indexes are created idempotently on server startup and by `npm run db:setup`.
+
+## Setup
+
+One command prepares everything after cloning the repository — dependency install, database check (creates the database and schema if missing), and the production frontend build:
+
+```powershell
+npm run setup
+```
+
+To run only the database part (check connection, create database if needed, apply schema):
+
+```powershell
+npm run db:setup
+```
 
 ## Configure
 
-There is no default API endpoint or model. Start the app, open **Pengaturan**, and add a name, OpenAI-compatible base URL, API key, and one or more model IDs. The API key is stored server-side in SQLite. It is not returned by the API or stored in browser storage.
+There is no default API endpoint or model. Start the app, open **Pengaturan**, and add a name, OpenAI-compatible base URL, API key, and one or more model IDs. The API key is stored server-side in PostgreSQL. It is not returned by the API or stored in browser storage.
 
 ## Development
 
@@ -29,8 +50,8 @@ npm start
 
 The Node server serves the production build at <http://127.0.0.1:3000>.
 
-## Data and migration
+## Data
 
-SQLite stores chats, messages, and custom endpoints in `data/chat.sqlite`. This local database is ignored by Git. The app imports existing `webchat.chats` browser `localStorage` history once, then stores new chat history in SQLite. Selected endpoint, model, and reasoning-effort preferences remain in browser storage.
+PostgreSQL stores chats, messages, and custom endpoints. The app imports existing `webchat.chats` browser `localStorage` history once, then stores new chat history in the database. Selected endpoint, model, and reasoning-effort preferences remain in browser storage.
 
-The `/api/health` endpoint reports whether any endpoint is configured and confirms the SQLite backend without revealing credentials. Endpoints can also be managed through `/api/endpoints`.
+The `/api/health` endpoint reports whether any endpoint is configured and confirms the PostgreSQL backend (including the database name) without revealing credentials. Endpoints can also be managed through `/api/endpoints`.
